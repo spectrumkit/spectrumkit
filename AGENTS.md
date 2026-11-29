@@ -1,189 +1,73 @@
 # AGENTS.md
 
-This file provides guidance to Codex (openai.com/codex) when working with code in this repository.
+SpectrumKit (github.com/spectrumkit/spectrumkit) is our rebranded, trimmed fork of RainbowKit on wagmi v3. Greek's
+frontend (protocol `core/`) consumes it as a vendored tarball; see `~/_greek/AGENTS.md` for how the repos connect.
 
-## Monorepo Structure
+pnpm monorepo, Node >= 22 (`.nvmrc`: 22):
 
-SpectrumKit is a pnpm monorepo. It is a fork of RainbowKit, rebranded and trimmed.
+| Path | Package | Published |
+|---|---|---|
+| `packages/spectrumkit` | `@spectrumkit/spectrumkit`: wallet-connection components and hooks | npm |
+| `packages/spectrumkit-siwe-next-auth` | `@spectrumkit/spectrumkit-siwe-next-auth`: SIWE adapter for NextAuth | npm |
+| `packages/example` | `example`: Next.js dev app on localhost:3000, the reference wiring of both packages | private |
+| `examples/with-vite` | standalone Vite example, deployed to GitHub Pages as the demo | private |
 
-Two packages are published to npm:
+## Commands
 
-- **`packages/spectrumkit`** (`@spectrumkit/spectrumkit`) — core library: React components and hooks for wallet connection UI
-- **`packages/spectrumkit-siwe-next-auth`** (`@spectrumkit/spectrumkit-siwe-next-auth`) — Sign-In with Ethereum adapter for NextAuth
-
-Everything else is private and never publishes:
-
-- **`packages/example`** — development example app (localhost:3000), the reference for how the two packages wire together
-- **`examples/with-next-app`**, **`examples/with-vite`** — standalone integration examples; `with-vite` is deployed to GitHub Pages as the live demo
-
-## Development Commands
-
-### Setup
 ```bash
-pnpm install  # Installs deps; each package's `prepare` builds its dist
+pnpm install                    # each package's `prepare` builds its dist
+pnpm dev                        # watch the libraries + run the example app
+pnpm build                      # build all packages
+pnpm test:unit run              # Vitest, one pass; add -t "<name>" for one test
+pnpm test:update                # update snapshots
+pnpm lint                       # biome lint + biome check + typecheck every package (what CI runs)
+pnpm lint:fix                   # auto-fix lint and formatting
 ```
 
-### Development
-```bash
-pnpm dev                      # Run lib + example app (localhost:3000)
-pnpm dev:lib                  # Watch and rebuild library packages only
-pnpm dev:example              # Run lib + example app
-```
+CI (`.github/workflows/ci.yml`) builds the packages, runs `pnpm lint` and `pnpm test`, then builds `examples/*`.
 
-### Building
-```bash
-pnpm build                    # Build all packages in dependency order
-```
+Example app env: copy `packages/example/.env.local.example` to `.env.local` (`NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID`,
+`NEXT_PUBLIC_ALCHEMY_ID`, `NEXTAUTH_SECRET`).
 
-### Testing
-```bash
-pnpm test                     # Run all unit tests (Vitest)
-pnpm test:unit run -t "<name>"  # Run specific test by name
-pnpm test:update              # Update test snapshots
-pnpm test:watch               # Watch mode
-```
+## Dependency rules
 
-### Linting & Formatting
-```bash
-pnpm lint                     # Biome lint + format check + typecheck all packages
-pnpm lint:fix                 # Auto-fix lint + formatting
-pnpm format:check             # Check Biome formatting only
-pnpm format:fix               # Auto-fix Biome formatting (run before commits)
-```
+These look wrong to a depcheck tool and are deliberate:
 
-## Architecture
+- **Unimported deps in `packages/spectrumkit` are load-bearing.** `@base-org/account`, `@metamask/connect-evm`,
+  `@safe-global/*` and `@walletconnect/ethereum-provider` are optional peers of `@wagmi/connectors`, which pnpm does not
+  auto-install; declaring them puts them on disk for the connectors to require at runtime. (`porto` is imported
+  directly via `porto/wagmi` in `portoWallet.ts`.)
+- **`spectrumkit-siwe-next-auth` has only peer deps** so it shares the host app's single React, core and next-auth.
+  Its own copies would give duplicate React contexts and "Invalid hook call".
+- **`pnpm.overrides` in the root `package.json` enforces the singletons**: one version each of `wagmi`, `viem`, `react`,
+  `react-dom`, `@tanstack/react-query` and `@walletconnect/*`. Two `wagmi` copies mean two `WagmiContext`s
+  (`WagmiProviderNotFoundError`); two `@walletconnect/core` copies mean two relayer connections. Keep these overrides.
+- **`.npmrc` `node-linker = hoisted`** flattens the tree but does not guarantee single copies (root `clsx` is 1.2.1
+  while spectrumkit's 2.1.1 sits nested). It also disables phantom-dependency detection, which is why
+  `packages/example` runs `tsc` without declaring `typescript`.
+- Leave `@wagmi/core` and `@wagmi/connectors` out of the overrides: `wagmi` pins them exactly, and an override there
+  silently downgrades them when `wagmi` is bumped.
 
-### Core Library (`packages/spectrumkit`)
+## Library internals (`packages/spectrumkit`)
 
-Built with:
-- **Styling**: Vanilla Extract for type-safe CSS-in-JS
-- **Build**: Custom esbuild setup (`build.js`) with watch mode
-- **Bundling**: ESM with code splitting for tree shaking
+- Vanilla Extract CSS (`src/css/`), themes `light` / `dark` / `midnight` (`src/themes/`), wallet connectors in
+  `src/wallets/`, locales in `src/locales/`.
+- `build.js` (esbuild): `prebuild` runs `typegen` first; CSS gets autoprefixer and the `[data-sk]` selector prefix;
+  SVGs inline as data URLs, PNGs as base64.
+- `dist/` is about 4 MB but code-split (each wallet connector is its own entry, locales load by dynamic import). JS is
+  left unminified on purpose; the consumer's bundler minifies.
+- Tests sit next to the source (`*.test.ts(x)`); Vitest + jsdom, setup `packages/spectrumkit/test/setup.ts`, root
+  `vitest.config.ts`. No coverage is configured.
+- RainbowKit prefixes stay in `data-testid`s (`rk-…`), `aria-labelledby` ids (`rk_connect_title`, …) and localStorage
+  keys (`rk-recent`, `rk-latest-id`).
+  Renaming them breaks consumers' tests and users' stored state.
+- Edit only `src/locales/en_US.json`; Crowdin (`crowdin.yml`) manages the other locales.
 
-Key directories:
-- `src/components/` — UI components (ConnectButton, modals, etc.)
-- `src/wallets/` — wallet connector definitions and registry
-- `src/themes/` — theme system (light, dark, midnight)
-- `src/locales/` — internationalization files
-- `src/hooks/` — React hooks for wallet interactions
-- `src/css/` — Vanilla Extract styles
+## Commits and releases
 
-Build process:
-1. TypeScript type generation runs first (`typegen`)
-2. esbuild compiles the main entry + wallets separately
-3. Vanilla Extract processes CSS with autoprefixer and selector prefixing (`[data-sk]`)
-4. SVGs are inlined as data URLs, PNGs as base64
-
-The published `dist/` is large (~4MB) but code-split: wallet connectors are separate
-entry points and locales load via dynamic import, so consumers only bundle what they use.
-JS is intentionally unminified — the consumer's bundler handles that.
-
-Environment variables (`.env.local`):
-- `WALLETCONNECT_PROJECT_ID` — for WalletConnect integration
-
-### Dependencies worth understanding
-
-`packages/spectrumkit` declares several packages it never imports —
-`@base-org/account`, `@metamask/connect-evm`, `@safe-global/*`,
-`@walletconnect/ethereum-provider`, `porto`. **These are load-bearing.** They are
-`optional: true` peers of `@wagmi/connectors`, which pnpm does not auto-install,
-so declaring them as real dependencies is what puts them on disk for the
-corresponding connectors to require at runtime. A depcheck tool will call them
-unused. They are not.
-
-`packages/spectrumkit-siwe-next-auth` declares **no** regular dependencies — only
-peers. That is deliberate: it must share the host app's single copy of React,
-core, and next-auth. Bringing its own would produce duplicate React contexts and
-"Invalid hook call".
-
-Two settings keep the stateful singletons single, and it's worth knowing which does what —
-they are often conflated:
-
-- **`pnpm.overrides` (root package.json)** pins `wagmi`, `viem`, `react`, `react-dom`,
-  `@tanstack/react-query`, and `@walletconnect/*` to one version each. **This is what
-  actually enforces the singletons.** Two copies of `wagmi` means two `WagmiContext`
-  objects, so `<WagmiProvider>` fills one and `useConfig` reads the other — i.e.
-  `WagmiProviderNotFoundError`. Same shape of bug for React (hook dispatcher) and
-  `@walletconnect/core` (two relayer connections, two IndexedDB session stores).
-- **`.npmrc`'s `node-linker = hoisted`** keeps the tree flat, which reduces
-  fragmentation. It does **not** guarantee singletons — hoisting gives one package the
-  root slot and nests the rest. 57 of 761 packages currently exist at 2+ versions, and
-  `clsx` is resolved at `1.2.1` in the root while spectrumkit's own `2.1.1` sits nested
-  under `packages/spectrumkit/node_modules`. Hoisting got the wagmi case right by luck
-  of resolution order, not by design.
-
-So: don't drop the overrides thinking hoisting covers you — it doesn't. Note also that
-`hoisted` disables the phantom-dependency detection that is pnpm's main advantage, which
-is why `packages/example` can run `tsc` without declaring `typescript`.
-
-Do not add an override for `@wagmi/core` or `@wagmi/connectors`: `wagmi` pins those
-exactly in its own dependencies, so an override there is redundant today and silently
-downgrades them the moment `wagmi` is bumped.
-
-### Testing
-
-- Framework: Vitest with jsdom environment
-- Setup: `packages/spectrumkit/test/setup.ts`
-- Config: Root `vitest.config.ts` with Vanilla Extract plugin
-- Tests located alongside source files (`.test.ts` / `.test.tsx`)
-- No coverage reporting is configured
-
-## Commit & Release Workflow
-
-### Commit Format
-Follow conventional commits as defined in `commitlint.config.js`:
-- Types: `fix`, `feat`, `test`, `tooling`, `refactor`, `revert`, `example`, `docs`, `format`, `chore`
-- Example: `fix: resolve wallet disconnect issue`
-
-### Changesets
-Always create a changeset for user-facing changes:
-```bash
-pnpm changeset  # Creates markdown file in .changeset/
-```
-- Prefer patch versions unless the change warrants minor/major
-- Never edit CHANGELOG.md files directly (auto-generated)
-- Update existing changesets in the same area rather than creating duplicates
-
-### Git Workflow Tools
-Use the following tools for git operations:
-- **Graphite (`gt`)** - Preferred tool for all git interactions:
-  - **Creating commits**: `gt create @username/precise-branch-name -m "commit message"`
-    - **Stylize gt branch names like the following**: `@username/fix-feature` or `@username/upgrade-package-v10`
-  - **Modifying existing commits**: `gt modify`
-    - **Prefer this over adding new commits unless explicitly asked**
-    - **Need to stage changes with git add or use --all to stage all changes**
-  - **Creating branches**: `gt branch create <branch-name>`
-  - **Tracking branches**: `gt track` - Always track branches if they aren't already tracked
-  - **Moving branches in stack**: `gt move --onto <target-branch>` - Use when repositioning commits/branches
-  - **Submitting/updating pull requests**: `gt submit --stack`
-  - **Checking out PRs**: `gt checkout <pr-number>`
-  - **Always ask before committing changes or manipulating/resubmitting branches or opening PRs**
-  - **Always use gt modify by default when asked to make a commit**
-- **GitHub CLI (`gh`)** - For viewing CI/CD status:
-  - Use `gh run list` to view workflow runs
-  - Use `gh run view` to investigate specific CI failures
-
-### Locale Files
-Only modify `en-US.json` locale files. Other language files are managed separately
-via Crowdin (`crowdin.yml`).
-
-## CI Pipeline
-
-See `.github/workflows/ci.yml` for the full test plan:
-1. Install dependencies
-2. Build packages
-3. Run linting and formatting checks
-4. Run unit tests (`pnpm test`)
-5. Build examples
-
-All checks must pass before merging.
-
-## Additional Notes
-
-- Uses Biome for formatting/linting (replaces ESLint + Prettier)
-- React 19 and Next.js 16 compatible
-- Built on wagmi v3 and viem 2.x
-- Node.js >= 22 required
-- `rk-` prefixes persist in `data-testid` attributes, `aria-labelledby` ids, and
-  localStorage keys (`rk-recent`, `rk-latest-id`). These are deliberate — renaming
-  them breaks consumers' tests and users' persisted state.
+- Conventional commits; allowed types are in `commitlint.config.js` (`fix`, `feat`, `test`, `tooling`, `refactor`,
+  `revert`, `example`, `docs`, `format`, `chore`). Branches are named `mla/<topic>`.
+- Add a changeset (`pnpm changeset`) for user-facing changes, patch by default; extend an existing changeset in the
+  same area instead of adding a duplicate. CHANGELOG.md files are generated; leave them to changesets.
+- `pnpm release` publishes to npm (it requires a clean `main`). Run it only when the user asks. npm currently has
+  only 0.0.1, which is also the tarball protocol `core/vendor/` uses; the repo is at 0.0.2.
